@@ -15,7 +15,7 @@
 /**
  * @fileoverview Topic manager utility file.
  */
-import {Page, ElementHandle, expect} from '@playwright/test';
+import {Page, ElementHandle, expect, Locator} from '@playwright/test';
 import {BaseUser} from '../common/playwright-utils';
 import testConstants from '../common/test-constants';
 import {showMessage} from '../common/show-message';
@@ -125,6 +125,11 @@ const mobileSaveStoryChangesDropdown =
 const mobilePublishStoryButton =
   'div.navbar-mobile-options .e2e-test-mobile-publish-button';
 const addChapterButton = 'button.e2e-test-add-chapter-button';
+const chapterEditor = '.e2e-test-chapter-editor';
+const chapterTitle = '.e2e-test-chapter-title';
+const chapterStatus = '.e2e-test-chapter-status';
+const plannedPublicationDate = '.e2e-test-planned-publication-date-input';
+const publishUpToChapter = '.e2e-test-publish-up-to-chapter-dropdown';
 const newChapterTitleField = 'input.e2e-test-new-chapter-title-field';
 const newChapterExplorationIdField = 'input.e2e-test-chapter-exploration-input';
 const newChapterPhotoBoxButton =
@@ -295,6 +300,207 @@ export class TopicManager extends BaseUser {
     await this.clickOnElementWithSelector(createChapterButton);
     await this.expectElementToBeVisible(modalDiv, false);
     showMessage(`Chapter ${chapterName} is created.`);
+  }
+
+  /** Opens a chapter from the current story editor. */
+  async openChapterEditor(chapterName: string): Promise<void> {
+    await this.openChapterList();
+    await this.page
+      .locator(chapterTitle)
+      .and(this.page.getByText(chapterName, {exact: true}))
+      .click();
+    await expect(this.page.locator(chapterEditor)).toBeVisible();
+  }
+
+  /** Completes the publication checklist for a newly created chapter. */
+  async completeChapterPublicationChecklist(skillName: string): Promise<void> {
+    const description = this.page.locator('.e2e-test-add-chapter-description');
+    await description.fill('This is a chapter description.');
+    await description.blur();
+    await this.setChapterPlannedPublicationDate();
+
+    const outline = this.page.locator('.e2e-test-add-chapter-outline');
+    if (this.isViewportAtMobileWidth()) {
+      await outline.getByText('Chapter Outline', {exact: true}).click();
+      await this.page
+        .locator('.e2e-test-section-header-acquired-skills')
+        .click();
+    }
+    await outline
+      .locator(richTextAreaField)
+      .pressSequentially('This is an outline.');
+    await outline.locator('.e2e-test-node-outline-save-button').click();
+    await outline.locator('.e2e-test-finalize-outline').click();
+
+    await this.page.locator('.e2e-test-add-acquired-skill:visible').click();
+    const skillModal = this.page.getByRole('dialog');
+    await skillModal.getByPlaceholder('Enter a skill name').fill(skillName);
+    await skillModal.getByText(skillName, {exact: true}).click();
+    await skillModal.getByRole('button', {name: 'Done', exact: true}).click();
+    await expect(skillModal).toBeHidden();
+  }
+
+  /** Sets the planned publication date three days ahead. */
+  async setChapterPlannedPublicationDate(): Promise<void> {
+    const publicationDate = new Date();
+    publicationDate.setUTCDate(publicationDate.getUTCDate() + 3);
+    const dateInput = this.page.locator(plannedPublicationDate);
+    await dateInput.fill(publicationDate.toISOString().slice(0, 10));
+    await dateInput.blur();
+  }
+
+  /** Saves the chapter draft and marks it as ready to publish. */
+  async markChapterReadyToPublish(): Promise<void> {
+    await this.saveStoryDraft();
+
+    const readyButton = this.isViewportAtMobileWidth()
+      ? this.page.locator('.ready-to-publish-mobile-option')
+      : this.page.locator('.e2e-test-mark-as-ready-to-publish-button');
+    if (this.isViewportAtMobileWidth()) {
+      await this.openMobileStoryEditOptions();
+    }
+    await Promise.all([this.waitForStorySave(), readyButton.click()]);
+  }
+
+  /** Publishes the specified number of chapters, or opens confirmation for zero. */
+  async publishChaptersUpTo(chapterCount: number): Promise<void> {
+    await this.openChapterList();
+    await this.page
+      .locator(publishUpToChapter)
+      .selectOption(String(chapterCount - 1));
+
+    const publishButton = this.isViewportAtMobileWidth()
+      ? this.page
+          .locator(`${mobilePublishStoryButton}:not(.disabled)`)
+          .getByText(
+            chapterCount === 0 ? 'Unpublish Chapters' : 'Publish Chapters',
+            {
+              exact: true,
+            }
+          )
+      : this.page.locator('.e2e-test-publish-chapters-button');
+    if (this.isViewportAtMobileWidth()) {
+      await this.openMobileStoryEditOptions();
+    }
+    if (chapterCount === 0) {
+      await publishButton.click();
+    } else {
+      await Promise.all([this.waitForStorySave(), publishButton.click()]);
+    }
+  }
+
+  /** Verifies that the chapter confirmation opens and responds to it. */
+  async respondToChapterUnpublishConfirmation(confirm: boolean): Promise<void> {
+    const dialog = this.page.getByRole('dialog');
+    await expect(
+      dialog.getByText('Unpublish Chapter', {exact: true})
+    ).toBeVisible();
+    const button = dialog.getByRole('button', {
+      name: confirm ? 'Confirm and Unpublish' : 'Cancel',
+      exact: true,
+    });
+    if (confirm) {
+      await Promise.all([this.waitForStorySave(), button.click()]);
+    } else {
+      await button.click();
+    }
+    await expect(dialog).toBeHidden();
+  }
+
+  /** Verifies the publication status of each named chapter. */
+  async expectChaptersToHaveStatus(
+    chapterNames: string[],
+    status: 'Draft' | 'Ready To Publish' | 'Published'
+  ): Promise<void> {
+    await this.openChapterList();
+    for (const name of chapterNames) {
+      await expect(this.getChapterRow(name).locator(chapterStatus)).toHaveText(
+        status
+      );
+    }
+  }
+
+  /** Verifies the chapter list displays a planned date for the named chapter. */
+  async expectChapterToHavePlannedPublicationDate(
+    chapterName: string
+  ): Promise<void> {
+    await this.openChapterList();
+    const date = this.getChapterRow(chapterName).locator(
+      '.chapter-planned-publication-date, .arc-chapter-date'
+    );
+    await expect(date).toBeVisible();
+    await expect(date).not.toHaveText('-');
+  }
+
+  /** Drags a chapter to the position of another chapter in the desktop list. */
+  async dragChapterToChapter(
+    fromChapter: string,
+    toChapter: string
+  ): Promise<void> {
+    const dragHandle = '.drag-handler, .arc-drag-handle';
+    const source = this.getChapterRow(fromChapter).locator(dragHandle);
+    const target = this.getChapterRow(toChapter).locator(dragHandle);
+    await target.scrollIntoViewIfNeeded();
+    await source.hover();
+    const destination = await target.boundingBox();
+    if (!destination) {
+      throw new Error(`Drag target for chapter "${toChapter}" is not visible.`);
+    }
+    await this.page.mouse.down();
+    await this.page.mouse.move(
+      destination.x + destination.width / 2,
+      destination.y + destination.height / 2,
+      {steps: 20}
+    );
+    await this.page.mouse.up();
+  }
+
+  /** Verifies the order of chapters in the story editor. */
+  async expectChaptersInOrder(chapterNames: string[]): Promise<void> {
+    await expect(this.page.locator(chapterTitle)).toHaveText(chapterNames);
+  }
+
+  private getChapterRow(chapterName: string): Locator {
+    return this.page.getByRole('row').filter({
+      has: this.page
+        .locator(chapterTitle)
+        .and(this.page.getByText(chapterName, {exact: true})),
+    });
+  }
+
+  private async openChapterList(): Promise<void> {
+    await expect(this.page.locator('.e2e-test-story-editor')).toBeVisible();
+    if (
+      this.isViewportAtMobileWidth() &&
+      !(await this.page.locator(publishUpToChapter).isVisible())
+    ) {
+      await this.page.locator(mobileChapterCollapsibleCard).click();
+    }
+  }
+
+  private async openMobileStoryEditOptions(): Promise<void> {
+    const dropdown = this.page.locator(mobileSaveStoryChangesDropdown);
+    if (!(await dropdown.isVisible())) {
+      await this.page.locator(mobileOptionsSelector).click();
+    }
+    if (
+      !(await this.page
+        .locator('.story-nav-story-nav-dropdown-options')
+        .isVisible())
+    ) {
+      await dropdown.click();
+    }
+  }
+
+  private async waitForStorySave(): Promise<void> {
+    const response = await this.page.waitForResponse(
+      response =>
+        response.request().method() === 'PUT' &&
+        new URL(response.url()).pathname.startsWith(
+          '/story_editor_handler/data/'
+        )
+    );
+    expect(response.ok()).toBe(true);
   }
 
   /**
@@ -1207,7 +1413,10 @@ export class TopicManager extends BaseUser {
     await this.expectElementToBeVisible(
       `${closeSaveModalButton}:not([disabled])`
     );
-    await this.clickOnElementWithSelector(closeSaveModalButton);
+    await Promise.all([
+      this.waitForStorySave(),
+      this.clickOnElementWithSelector(closeSaveModalButton),
+    ]);
     await this.expectElementToBeVisible(modalDiv, false);
   }
 
