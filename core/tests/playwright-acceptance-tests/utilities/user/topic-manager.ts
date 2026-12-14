@@ -367,7 +367,7 @@ export class TopicManager extends BaseUser {
     await this.openChapterList();
     await this.page
       .locator(publishUpToChapter)
-      .selectOption(String(chapterCount - 1));
+      .selectOption({value: String(chapterCount - 1)});
 
     const publishButton = this.isViewportAtMobileWidth()
       ? this.page
